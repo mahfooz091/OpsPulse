@@ -3,10 +3,13 @@ import { formatPercent } from "../utils/formatters";
 
 const icons = { Critical: CircleAlert, Warning: AlertTriangle, Informational: Info };
 
-export default function InsightsPanel({ insights, onSelectService }) {
+export default function InsightsPanel({ insights, services, onSelectService }) {
+  const noWarning = !insights.some((insight) => insight.severity !== "Informational");
+  const insufficient = services.some((service) => service.performance_trend.status === "insufficient_data");
   return <section className="panel insights-panel" aria-labelledby="insights-heading">
     <div className="section-heading"><div><p className="eyebrow">Decision support</p><h2 id="insights-heading">Actionable insights</h2></div><span className="count-badge">{insights.length}</span></div>
-    {insights.length === 0 ? <p className="empty-inline">No configured warning thresholds were triggered for this selection.</p> : (
+    {noWarning && <p className="empty-inline">{insufficient ? "Insufficient data for a complete 14-day comparison for one or more services." : "No configured warning thresholds were triggered for this selection."}</p>}
+    {insights.length > 0 && (
       <div className="insight-list">{insights.map((insight) => {
         const Icon = icons[insight.severity] || Info;
         const metric = insight.supporting_metrics?.current_period?.error_rate;

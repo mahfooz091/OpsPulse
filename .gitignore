@@ -7,3 +7,8 @@ __pycache__/
 .pytest_cache/
 .DS_Store
 .env
+venv/
+.coverage
+htmlcov/
+.env.local
+*.log

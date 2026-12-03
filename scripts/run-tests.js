@@ -8,4 +8,5 @@ if (!existsSync(python)) {
   process.exit(1);
 }
 const result = spawnSync(python, ["-m", "pytest", "backend/tests", "-q"], { stdio: "inherit" });
-process.exit(result.status || 0);
+if (result.error) console.error(result.error.message);
+process.exit(result.status ?? 1);

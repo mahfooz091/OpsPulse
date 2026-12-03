@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import re
 from collections import Counter
 from copy import deepcopy
@@ -20,7 +21,7 @@ EXPECTED_SERVICES = (
     "web-gateway",
     "ledger",
 )
-REQUIRED_FIELDS = ("date", "service", "region", "requests", "errors")
+REQUIRED_FIELDS = ("date", "service", "requests", "errors")
 DATA_PATH = Path(__file__).resolve().parents[1] / "service-usage.json"
 
 
@@ -35,16 +36,29 @@ def parse_iso_date(value: str) -> date:
 
 
 def _is_number(value: Any) -> bool:
-    return isinstance(value, (int, float)) and not isinstance(value, bool)
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
 
 
 def _record_key(record: dict[str, Any]) -> str:
     return json.dumps(record, sort_keys=True, separators=(",", ":"), default=str)
 
 
+def _audit_value(value: Any) -> Any:
+    """Keep source values inspectable without emitting invalid JSON numbers."""
+    if isinstance(value, float) and not math.isfinite(value):
+        return str(value)
+    if isinstance(value, dict):
+        return {key: _audit_value(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_audit_value(item) for item in value]
+    return value
+
+
 def _source_dates(raw_records: list[dict[str, Any]]) -> tuple[date | None, date | None]:
     dates: list[date] = []
     for record in raw_records:
+        if not isinstance(record, dict):
+            continue
         try:
             dates.append(parse_iso_date(record.get("date")))
         except ValueError:
@@ -64,6 +78,15 @@ def process_records(raw_records: list[dict[str, Any]]) -> dict[str, Any]:
     issues: list[dict[str, Any]] = []
     counters: Counter[str] = Counter()
 
+    # Distinct rows for the same exact service and day cannot be safely summed
+    # without knowing whether they are corrections or independent observations.
+    pairs: dict[tuple[str, str], set[str]] = {}
+    for raw in raw_records:
+        if isinstance(raw, dict) and isinstance(raw.get("date"), str) and raw.get("service") in EXPECTED_SERVICES:
+            pair = (raw["date"], raw["service"])
+            pairs.setdefault(pair, set()).add(_record_key(raw))
+    conflicts = {pair for pair, variants in pairs.items() if len(variants) > 1}
+
     for index, raw in enumerate(raw_records):
         if not isinstance(raw, dict):
             counters["invalid_records"] += 1
@@ -76,6 +99,11 @@ def process_records(raw_records: list[dict[str, Any]]) -> dict[str, Any]:
             issues.append({"row": index, "type": "exact_duplicate", "message": "Exact duplicate excluded."})
             continue
         seen.add(key)
+
+        if isinstance(raw.get("date"), str) and isinstance(raw.get("service"), str) and (raw["date"], raw["service"]) in conflicts:
+            counters["conflicting_records"] += 1
+            issues.append({"row": index, "date": raw["date"], "service": raw["service"], "type": "conflicting_service_date", "record": _audit_value(raw), "message": "Conflicting source rows for this service and date are excluded pending review."})
+            continue
 
         missing = [field for field in REQUIRED_FIELDS if field not in raw]
         if missing:
@@ -91,23 +119,22 @@ def process_records(raw_records: list[dict[str, Any]]) -> dict[str, Any]:
             continue
 
         service = raw["service"]
-        if service not in EXPECTED_SERVICES:
+        if not isinstance(service, str) or service not in EXPECTED_SERVICES:
             counters["ambiguous_service_records"] += 1
             issues.append({
                 "row": index,
                 "date": raw["date"],
                 "service": service,
                 "type": "ambiguous_service_identity",
+                "record": _audit_value(raw),
                 "message": "Service identity does not exactly match the validated service list; excluded from aggregates.",
             })
             continue
 
         invalid_fields: list[str] = []
-        if not isinstance(raw["region"], str) or not raw["region"].strip():
-            invalid_fields.append("region")
-        if not _is_number(raw["requests"]) or raw["requests"] < 0:
+        if not _is_number(raw["requests"]) or raw["requests"] < 0 or int(raw["requests"]) != raw["requests"]:
             invalid_fields.append("requests")
-        if not _is_number(raw["errors"]) or raw["errors"] < 0:
+        if not _is_number(raw["errors"]) or raw["errors"] < 0 or int(raw["errors"]) != raw["errors"]:
             invalid_fields.append("errors")
         if _is_number(raw["requests"]) and _is_number(raw["errors"]) and raw["errors"] > raw["requests"]:
             invalid_fields.append("errors_exceed_requests")
@@ -115,6 +142,12 @@ def process_records(raw_records: list[dict[str, Any]]) -> dict[str, Any]:
             counters["invalid_records"] += 1
             issues.append({"row": index, "type": "invalid_core_fields", "message": f"Excluded: {', '.join(invalid_fields)}."})
             continue
+
+        region = raw.get("region")
+        if not isinstance(region, str) or not region.strip():
+            counters["missing_or_invalid_region"] += 1
+            issues.append({"row": index, "date": raw["date"], "service": service, "type": "missing_or_invalid_region", "message": "Region is unavailable; traffic values are retained."})
+            region = None
 
         latency = raw.get("p95_ms")
         if latency is None:
@@ -149,7 +182,7 @@ def process_records(raw_records: list[dict[str, Any]]) -> dict[str, Any]:
         records.append({
             "date": record_date.isoformat(),
             "service": service,
-            "region": raw["region"].strip(),
+            "region": region.strip() if region else None,
             "requests": int(raw["requests"]),
             "errors": int(raw["errors"]),
             "p95_ms": latency,
@@ -175,6 +208,9 @@ def process_records(raw_records: list[dict[str, Any]]) -> dict[str, Any]:
         "validated_records": len(records),
         "duplicates_removed": counters["duplicates_removed"],
         "invalid_records": counters["invalid_records"],
+        "missing_or_invalid_region": counters["missing_or_invalid_region"],
+        "conflicting_records": counters["conflicting_records"],
+        "conflicting_service_dates": len(conflicts),
         "missing_latency": counters["missing_latency"],
         "invalid_latency": counters["invalid_latency"],
         "unverified_cost_adjustments": counters["unverified_cost_adjustments"],

@@ -20,16 +20,17 @@ OpsPulse turns thirty days of imperfect service-usage data into a practical morn
 
 ## Run locally
 
-Prerequisites: Node.js 20+ and Python 3.10+.
+Prerequisites: Node.js 20.19+, 22.13+, or 24+, and Python 3.10+.
 
 ```bash
-npm run setup
-npm run dev
+git clone https://github.com/mahfooz091/OpsPulse.git
+cd OpsPulse
+npm start
 ```
 
 Then open [http://localhost:5173](http://localhost:5173). The API runs at `http://127.0.0.1:8000` and API documentation is at [http://127.0.0.1:8000/docs](http://127.0.0.1:8000/docs).
 
-For a first-time shortcut, `npm start` performs setup and starts both services. The scripts use a project-local `.venv`; on Windows, the setup and backend launch scripts select the Windows virtual-environment path automatically.
+`npm start` installs dependencies when needed, creates a project-local `.venv`, and starts both services. If port 5173 or 8000 is occupied, stop the application using that port and retry. `npm run setup` and `npm run dev` are also available separately. The scripts contain Windows paths, but Windows and Linux have not been tested in this audit. Backend changes require restarting the server.
 
 ## API
 
@@ -58,12 +59,24 @@ For a first-time shortcut, `npm start` performs setup and starts both services. 
 
 The original JSON file is not changed. The backend reports every relevant decision:
 
+The 241 source rows produce 239 validated rows: one exact duplicate and one ambiguous service identity are excluded. All traffic and cost aggregates use these validated rows; latency and cost are validated independently.
+
+| Issue | Affected record | Decision and effect |
+| --- | --- | --- |
+| Exact duplicate | payments-api, 2026-10-12 | Remove the repeated row; its traffic, errors, and cost are counted once. |
+| Missing latency | media-resize, 2026-10-05; auth-api, 2026-10-15 | Keep traffic and cost; exclude null latency from latency calculations and show gaps. |
+| Negative cost | search, 2026-10-09, -$130.28 | Keep traffic and the original cost value, but exclude cost from validated totals; it may be a credit or an error. |
+| Ambiguous identity | Payments-API, 2026-10-19 | Exclude the record pending confirmation; do not assign it to web-gateway or payments-api. All validated totals are affected. |
+| Missing service/day | web-gateway, 2026-10-19 | Report the gap; do not invent a record. |
+
+Conflicting rows for the same exact service and date are excluded pending review, rather than double-counted or arbitrarily selected. The data-quality panel reports source-wide counts even when filters are active.
+
 - An exact duplicate is removed so it cannot inflate requests, errors, or cost.
 - Missing or null latency is retained as null, excluded from latency calculations, and displayed as a gap rather than zero. A missing cost is also excluded from validated cost totals; both are flagged while valid traffic counts remain available.
 - Negative cost remains visible as an unverified adjustment, but does not enter validated cost totals.
 - `Payments-API` is not guessed to be `payments-api` or `web-gateway`. It is excluded from validated service aggregations pending confirmation and reported as an ambiguous identity.
 - Data is sorted by date before API delivery. Expected service/date combinations are checked; the ambiguous record leaves its missing validated combination visible.
-- Invalid core records (bad dates, missing fields, invalid request/error counts, or errors above requests) would be excluded with an audit issue. Invalid cost or latency only affects that field where possible.
+- Invalid core records (bad dates, missing service or traffic fields, invalid request/error counts, or errors above requests) are excluded with an audit issue. Missing or invalid region, cost, or latency affects that field while valid traffic is retained.
 
 ## Operational insights
 
@@ -75,9 +88,11 @@ Run backend tests after setup:
 
 ```bash
 npm run test:backend
+npm run lint --prefix frontend
+npm run build --prefix frontend
 ```
 
-The test suite covers duplicate removal, missing field handling, strict dates, incomplete comparisons, insight detection, and weighted error-rate calculation. API smoke checks can confirm the health endpoint, Search date filtering, and data-quality report against the supplied dataset.
+On 3 December 2026, 45 backend tests and API integration tests passed, frontend lint passed, and the production build succeeded. Independent reconciliation compared totals, daily traffic, and service aggregates with the source JSON. A clean macOS copy installed dependencies and served both applications with temporary alternate ports because the defaults were occupied. Browser checks covered filters, reset, insights, quality, empty state, retry, and widths from 320 to 1440 pixels. Automated frontend integration tests, Linux/Windows startup, and a clean-copy startup on the default ports were not verified. The Starlette test client emits an upstream AnyIO deprecation warning; Recharts 2 emits an install-time deprecation notice.
 
 ## Architecture decisions
 

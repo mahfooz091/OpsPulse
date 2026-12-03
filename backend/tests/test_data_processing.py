@@ -1,7 +1,7 @@
 import pytest
 
 from backend.analytics import build_summary
-from backend.data_processing import filter_records, parse_iso_date, process_records
+from backend.data_processing import filter_records, load_dataset, parse_iso_date, process_records
 
 
 def record(**overrides):
@@ -70,3 +70,50 @@ def test_strict_valid_date_and_inverted_range():
     assert parse_iso_date("2026-10-01").isoformat() == "2026-10-01"
     with pytest.raises(ValueError, match="cannot be after"):
         filter_records([], start_date="2026-10-30", end_date="2026-10-01")
+
+
+@pytest.mark.parametrize("field,value", [("requests", float("nan")), ("requests", float("inf")), ("requests", 3.5), ("errors", -1), ("errors", 101), ("requests", "100")])
+def test_invalid_traffic_is_excluded(field, value):
+    result = process_records([record(**{field: value})])
+    assert result["records"] == []
+    assert result["quality"]["invalid_records"] == 1
+
+
+@pytest.mark.parametrize("field", ["p95_ms", "cost_usd"])
+@pytest.mark.parametrize("value", [float("nan"), float("inf"), "invalid"])
+def test_invalid_optional_number_does_not_remove_traffic(field, value):
+    result = process_records([record(**{field: value})])
+    assert result["records"][0]["requests"] == 100
+    assert result["records"][0][field] is None
+
+
+def test_conflicting_service_dates_are_quarantined():
+    result = process_records([record(), record(requests=101)])
+    assert not result["records"]
+    assert result["quality"]["conflicting_records"] == 2
+    assert result["quality"]["conflicting_service_dates"] == 1
+    assert {issue["type"] for issue in result["quality"]["issues"]} == {"conflicting_service_date"}
+
+
+def test_loader_reports_missing_file_and_malformed_json(tmp_path):
+    with pytest.raises(FileNotFoundError):
+        load_dataset(tmp_path / "missing.json")
+    source = tmp_path / "bad.json"
+    source.write_text("{invalid", encoding="utf-8")
+    with pytest.raises(ValueError):
+        load_dataset(source)
+
+
+def test_sorting_and_missing_service_dates():
+    result = process_records([record(date="2026-10-02"), record(date="2026-10-01")])
+    assert [row["date"] for row in result["records"]] == ["2026-10-01", "2026-10-02"]
+    assert result["quality"]["missing_service_date_combinations"] == 14
+
+
+def test_missing_region_preserves_traffic():
+    source = record()
+    del source["region"]
+    result = process_records([source])
+    assert result["records"][0]["region"] is None
+    assert result["records"][0]["requests"] == 100
+    assert result["quality"]["missing_or_invalid_region"] == 1
