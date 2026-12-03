@@ -1,0 +1,15 @@
+{
+  "name": "opspulse",
+  "private": true,
+  "version": "1.0.0",
+  "scripts": {
+    "setup": "node scripts/setup.js",
+    "dev": "concurrently --kill-others-on-fail --names frontend,backend --prefix-colors cyan,green \"npm run dev --prefix frontend\" \"node scripts/run-backend.js\"",
+    "start": "npm run setup && npm run dev",
+    "test": "node scripts/run-tests.js",
+    "test:backend": "node scripts/run-tests.js"
+  },
+  "devDependencies": {
+    "concurrently": "9.2.1"
+  }
+}

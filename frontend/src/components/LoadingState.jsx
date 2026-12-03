@@ -1,0 +1,1 @@
+export default function LoadingState() { return <main className="state-page"><span className="loader" aria-hidden="true" /><h2>Calculating operational view</h2><p>Loading validated service data and trends.</p></main>; }
